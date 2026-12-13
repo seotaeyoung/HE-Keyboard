@@ -1628,7 +1628,7 @@ input[type="range"] { width: 100%; accent-color: var(--purple); }
                 <div class="effect-list">
                     <button class="effect-card active" data-effect="normal">
                         <div class="effect-name">NORMAL / 일반</div>
-                        <div class="effect-description">All 10 rear LEDs stay continuously lit.</div>
+                        <div class="effect-description">The LEDs you pick stay continuously lit (click LEDs in the preview to choose, several at once).</div>
                     </button>
 
                     <button class="effect-card" data-effect="breathing">
@@ -1638,8 +1638,19 @@ input[type="range"] { width: 100%; accent-color: var(--purple); }
 
                     <button class="effect-card" data-effect="reactive">
                         <div class="effect-name">REACTIVE / 반응</div>
-                        <div class="effect-description">A key press starts from the two center LEDs and spreads toward both ends.</div>
+                        <div class="effect-description">LEDs stay off. Only when a key is pressed, light starts from the two center LEDs and spreads toward both ends, then turns off again.</div>
                     </button>
+                </div>
+
+                <div id="normalMaskControls" style="display:none;margin-bottom:16px">
+                    <div class="panel-title">NORMAL_LEDS</div>
+                    <div id="normalMaskSummary" class="small-text" style="margin-bottom:8px">10 / 10 LEDs on</div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                        <button id="normalMaskAll" class="effect-card" style="padding:6px 12px">ALL</button>
+                        <button id="normalMaskNone" class="effect-card" style="padding:6px 12px">NONE</button>
+                        <button id="normalMaskInvert" class="effect-card" style="padding:6px 12px">INVERT</button>
+                    </div>
+                    <div id="normalMaskFwNote" class="lighting-note" style="display:none;color:#e0a458">Connected firmware does not support LED selection yet — the keyboard will keep all 10 LEDs on until the firmware is updated.</div>
                 </div>
 
                 <div class="panel-title">EFFECT_COLOR</div>
@@ -1919,6 +1930,7 @@ function makeDefaultLighting() {
         individualColors: Array(10).fill("#8b5cf6"),
         libraryEffect: "normal",
         libraryColor: "#8b5cf6",
+        normalMask: Array(10).fill(true),
         brightness: 25
     };
 }
@@ -2368,7 +2380,15 @@ function buildLightingKeyboard() {
         cell.className = "rear-led-cell";
         cell.dataset.ledIndex = String(index);
         cell.onclick = () => {
-            if (currentLighting().mode !== "individual") return;
+            const L = currentLighting();
+            if (L.mode === "library" && L.libraryEffect === "normal") {
+                ensureNormalMask(L);
+                L.normalMask[index] = !L.normalMask[index];
+                markChanged();
+                loadLightingUI();
+                return;
+            }
+            if (L.mode !== "individual") return;
             selectedLed = index;
             loadIndividualColorControls();
             renderLightingPreview();
@@ -2427,8 +2447,26 @@ function loadLibraryColorControls() {
     document.getElementById("libraryB").value = rgb.b;
 }
 
+function ensureNormalMask(l) {
+    if (!Array.isArray(l.normalMask) || l.normalMask.length !== 10) l.normalMask = Array(10).fill(true);
+    return l.normalMask;
+}
+function maskToBits(m) { let v = 0; m.forEach((on, i) => { if (on) v |= 1 << i; }); return v; }
+function bitsToMask(v) { return Array.from({length:10}, (_, i) => !!((v >> i) & 1)); }
+function setNormalMask(fn) {
+    const L = currentLighting(); ensureNormalMask(L);
+    L.normalMask = L.normalMask.map(fn);
+    markChanged(); loadLightingUI();
+}
 function loadLightingUI() {
     const lighting = currentLighting();
+    ensureNormalMask(lighting);
+    const showMask = lighting.mode === "library" && lighting.libraryEffect === "normal";
+    document.getElementById("normalMaskControls").style.display = showMask ? "" : "none";
+    const onCount = lighting.normalMask.filter(Boolean).length;
+    document.getElementById("normalMaskSummary").textContent = `${onCount} / 10 LEDs on — click LEDs in the preview to toggle`;
+    const fwNote = document.getElementById("normalMaskFwNote");
+    if (fwNote) fwNote.style.display = (showMask && typeof link !== "undefined" && link.dev && link.maskSupported === false) ? "" : "none";
     document.querySelectorAll("[data-lighting-mode]").forEach(button => {
         button.classList.toggle("active",button.dataset.lightingMode === lighting.mode);
     });
@@ -2445,6 +2483,10 @@ function loadLightingUI() {
     loadLibraryColorControls();
     renderLightingPreview();
 }
+
+document.getElementById("normalMaskAll").onclick = () => setNormalMask(() => true);
+document.getElementById("normalMaskNone").onclick = () => setNormalMask(() => false);
+document.getElementById("normalMaskInvert").onclick = () => setNormalMask(on => !on);
 
 document.getElementById("lightingBrightness").addEventListener("input", event => {
     const v = clamp(Number(event.target.value), 0, 100);
@@ -2499,6 +2541,12 @@ function applyLedStyle(element,color,intensity=1) {
     element.style.boxShadow = `0 0 ${4+18*level}px rgba(${rgb.r},${rgb.g},${rgb.b},${.18+.72*level})`;
 }
 
+function applyLedOff(element) {
+    element.style.background = "#1b2030";
+    element.style.opacity = "1";
+    element.style.boxShadow = "none";
+}
+
 function renderLightingPreview() {
     const lighting = currentLighting();
     const cells = document.querySelectorAll(".rear-led-cell");
@@ -2510,7 +2558,9 @@ function renderLightingPreview() {
             return;
         }
         if (lighting.libraryEffect === "normal") {
-            applyLedStyle(led,lighting.libraryColor,1);
+            const on = ensureNormalMask(lighting)[index];
+            cell.classList.toggle("selected",on);
+            if (on) applyLedStyle(led,lighting.libraryColor,1); else applyLedOff(led);
             return;
         }
         if (lighting.libraryEffect === "breathing") {
@@ -2524,15 +2574,15 @@ function renderLightingPreview() {
             for (let step=0; step<=reactiveStep; step++) {
                 if (groups[step] && groups[step].includes(index)) lit = true;
             }
-            applyLedStyle(led,lighting.libraryColor,lit ? 1 : .05);
+            if (lit) applyLedStyle(led,lighting.libraryColor,1); else applyLedOff(led);
         }
     });
 
     const caption = document.getElementById("lightingPreviewCaption");
     if (lighting.mode === "individual") caption.textContent = "INDIVIDUAL MODE — click an LED to edit its RGB value";
-    else if (lighting.libraryEffect === "normal") caption.textContent = "LIBRARY / NORMAL — all 10 rear LEDs stay on";
+    else if (lighting.libraryEffect === "normal") caption.textContent = `LIBRARY / NORMAL — ${lighting.normalMask.filter(Boolean).length} of 10 LEDs on (click LEDs to toggle)`;
     else if (lighting.libraryEffect === "breathing") caption.textContent = "LIBRARY / BREATHING — brightness rises and falls repeatedly";
-    else caption.textContent = "LIBRARY / REACTIVE — key input spreads from the center pair toward both ends";
+    else caption.textContent = "LIBRARY / REACTIVE — off until a key is pressed, then spreads from the center pair toward both ends";
     updateDeviceModelLighting();
 }
 
@@ -2589,6 +2639,10 @@ function updateDeviceModelLighting() {
     const lighting = currentLighting();
 
     rearLights.forEach((light,index) => {
+        const off = lighting.mode === "library" && (
+            (lighting.libraryEffect === "normal" && !ensureNormalMask(lighting)[index]) ||
+            lighting.libraryEffect === "reactive");
+        if (off) { light.style.background = "#1b2030"; light.style.boxShadow = "none"; return; }
         const color =
             lighting.mode === "individual"
             ? lighting.individualColors[index]
@@ -2889,6 +2943,9 @@ function lightToBytes(l) {
   const o = [LIGHT_MODES.indexOf(l.mode), EFFECTS.indexOf(l.libraryEffect), c.r, c.g, c.b];
   l.individualColors.forEach(h => { const x = hexToRgb(h); o.push(x.r, x.g, x.b); });
   o.push(Math.max(0, Math.min(100, Math.round(l.brightness ?? 25))));
+  if (typeof link === "undefined" || link.maskSupported !== false) {   // newer firmware: NORMAL LED mask (u16, bit i = LED i+1)
+    const m = maskToBits(ensureNormalMask(l)); o.push(m & 255, m >> 8);
+  }
   return o;
 }
 function bytesToLight(a, o, l) {
@@ -2897,6 +2954,7 @@ function bytesToLight(a, o, l) {
   l.individualColors = [];
   for (let i = 0; i < 10; i++) l.individualColors.push(rgbToHex(a[o+5+3*i], a[o+6+3*i], a[o+7+3*i]));
   l.brightness = a[o+35] ?? 25;
+  l.normalMask = (a.length >= o + 38) ? bitsToMask(a[o+36] | (a[o+37] << 8)) : Array(10).fill(true);
 }
 const hexs = a => Array.from(a).join(",");
 
@@ -2914,6 +2972,7 @@ async function readProfile(p) {
   const poll = await call(CMD.POLL, [p]);
   prof.pollingRate = le16(poll, 1); link.cache[p].poll = prof.pollingRate;
   const lr = await call(CMD.GET_LIGHT, [p]);
+  link.maskSupported = lr.length >= 39;
   bytesToLight(lr, 1, prof.lighting);
   link.cache[p].light = hexs(lightToBytes(prof.lighting));
 }
@@ -2989,7 +3048,7 @@ async function liveStep() {
       const info = await call(CMD.INFO, [], 600), act = info[11];
       if (lastActive !== null && act !== lastActive) { currentProfile = act; loadProfileUI(); log(`profile ${act} selected on keyboard`, true); }
       lastActive = act;
-      const lr = await call(CMD.GET_LIGHT, [act], 600), hx = hexs(lr.slice(1, 37));
+      const lr = await call(CMD.GET_LIGHT, [act], 600), hx = hexs(lr.slice(1, link.maskSupported ? 39 : 37));
       if (lastDevLight[act] !== undefined && hx !== lastDevLight[act]) {
         bytesToLight(lr, 1, profiles[act].lighting);
         link.cache[act].light = hexs(lightToBytes(profiles[act].lighting));
@@ -3051,7 +3110,7 @@ function liveReset() {
 }
 
 /* ---------- 버전 표시 ---------- */
-const WEB_VERSION = "0.9.4";
+const WEB_VERSION = "0.9.5";
 function showVersions() {
   const fw = (typeof link !== "undefined" && link.dev && link.info) ? link.info.fw : "—";
   const el = document.getElementById("verLine");
@@ -3501,9 +3560,9 @@ const COMMANDS = {
     dst.forEach(k => { const d = prof.keys[k]; d.actuation = S.actuation; d.rapidTrigger = S.rapidTrigger; d.rtSensitivity = S.rtSensitivity; d.topDeadzone = S.topDeadzone; d.bottomDeadzone = S.bottomDeadzone; });
     refreshKeys(); say(`copied ${src} → ${dst.length} key(s) (draft)`, true);
   }},
-  light: { usage: "light [mode individual|library] [effect normal|breathing|reactive] [color <c>]", info: "rear lighting mode / effect / library colour", run(a) {
+  light: { usage: "light [mode individual|library] [effect normal|breathing|reactive] [color <c>] [on <1-10,…|all|none>]", info: "rear lighting mode / effect / library colour", run(a) {
     const L = currentLighting();
-    if (!a.length) return say(`mode=${L.mode} effect=${L.libraryEffect} color=${L.libraryColor}\nleds: ${L.individualColors.join(" ")}`);
+    if (!a.length) return say(`mode=${L.mode} effect=${L.libraryEffect} color=${L.libraryColor}\nnormal on: ${ensureNormalMask(L).map((v,i)=>v?i+1:null).filter(Boolean).join(",") || "none"}\nleds: ${L.individualColors.join(" ")}`);
     for (let i = 0; i < a.length;) {
       const f = a[i].toLowerCase();
       if (f === "mode") {
@@ -3518,6 +3577,18 @@ const COMMANDS = {
         const n = /^\d+$/.test(a[i + 1] || "") ? 3 : 1;
         L.libraryColor = parseColor(a.slice(i + 1, i + 1 + n)); i += 1 + n;
         markChanged(); loadLightingUI(); updateDeviceModelLighting();
+      } else if (f === "on") {
+        const v = (a[i + 1] || "").toLowerCase();
+        let m;
+        if (v === "all") m = Array(10).fill(true);
+        else if (v === "none") m = Array(10).fill(false);
+        else {
+          m = Array(10).fill(false);
+          v.split(",").forEach(t => { const r = t.split("-").map(Number); const lo = r[0], hi = r[1] ?? r[0];
+            if (!(lo >= 1 && hi <= 10 && lo <= hi)) throw new Error("on 1-10,… | all | none");
+            for (let k = lo; k <= hi; k++) m[k - 1] = true; });
+        }
+        L.normalMask = m; i += 2; markChanged(); loadLightingUI();
       } else throw new Error(`unknown option "${a[i]}"`);
     }
     say(`light: mode=${L.mode} effect=${L.libraryEffect} color=${L.libraryColor} (draft)`, true);
